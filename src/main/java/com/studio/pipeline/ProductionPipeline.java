@@ -7,7 +7,7 @@ import com.studio.domain.Asset;
 import com.studio.domain.Screenplay;
 import com.studio.domain.StoryBible;
 import com.studio.domain.Storyboard;
-import com.studio.store.InMemoryStore;
+import com.studio.store.ProjectStore;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,14 +22,14 @@ public final class ProductionPipeline {
     private final ImageGenerator imageGenerator;
     private final VideoGenerator videoGenerator;
     private final ConsistencyEngine consistencyEngine;
-    private final InMemoryStore store;
+    private final ProjectStore store;
 
     public ProductionPipeline(
             LlmClient llmClient,
             ImageGenerator imageGenerator,
             VideoGenerator videoGenerator,
             ConsistencyEngine consistencyEngine,
-            InMemoryStore store
+            ProjectStore store
     ) {
         this.llmClient = llmClient;
         this.imageGenerator = imageGenerator;
@@ -89,7 +89,10 @@ public final class ProductionPipeline {
         );
         ImageGenerator.ReferenceRender newRef = imageGenerator.generateAssetReference(preview);
         Asset revised = existing.revise(newVisualProfile, newHeightCm, newRef.imageUrl(), newRef.seed());
-        bible.update(revised);
+
+        // One atomic store operation: optimistic version bump + mark every dependent frame STALE.
+        store.reviseAsset(projectId, revised);
+        StoryBible revisedBible = store.getStoryBible(projectId).orElseThrow();
 
         List<String> regeneratedShots = new ArrayList<>();
         List<String> preservedShots = new ArrayList<>();
@@ -98,19 +101,17 @@ public final class ProductionPipeline {
         for (Screenplay.Episode episode : screenplay.episodes()) {
             Storyboard current = store.getStoryboard(projectId, episode.id())
                     .orElseThrow(() -> new IllegalStateException("Missing storyboard for episode: " + episode.id()));
-
-            Storyboard invalidated = consistencyEngine.invalidateAffectedFrames(current, revised.id(), revised.version());
             Map<String, SceneShotPair> shotIndex = indexShots(episode);
 
             List<Storyboard.StoryboardFrame> rebuiltFrames = new ArrayList<>();
             boolean episodeChanged = false;
             String previousFrameUrl = null;
 
-            for (Storyboard.StoryboardFrame frame : invalidated.frames()) {
+            for (Storyboard.StoryboardFrame frame : current.frames()) {
                 if (frame.status() == Storyboard.FrameStatus.STALE) {
                     SceneShotPair pair = shotIndex.get(frame.shotId());
                     Storyboard.StoryboardFrame regenerated = generateShotFrame(
-                            pair.scene(), pair.shot(), bible, previousFrameUrl, null
+                            pair.scene(), pair.shot(), revisedBible, previousFrameUrl, null
                     );
                     rebuiltFrames.add(regenerated);
                     regeneratedShots.add(frame.shotId());

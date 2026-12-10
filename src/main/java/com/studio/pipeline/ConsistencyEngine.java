@@ -5,7 +5,6 @@ import com.studio.ai.LlmClient;
 import com.studio.domain.Asset;
 import com.studio.domain.Screenplay;
 import com.studio.domain.StoryBible;
-import com.studio.domain.Storyboard;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -126,13 +125,6 @@ public final class ConsistencyEngine {
         throw new IllegalStateException(
                 "Visual drift persisted for shot " + shotId + " after " + maxAttempts + " attempts"
         );
-    }
-
-    public Storyboard invalidateAffectedFrames(Storyboard storyboard, String revisedAssetId, int newVersion) {
-        List<Storyboard.StoryboardFrame> updated = storyboard.frames().stream()
-                .map(frame -> frame.isAffectedBy(revisedAssetId, newVersion) ? frame.markStale() : frame)
-                .toList();
-        return new Storyboard(storyboard.episodeId(), updated);
     }
 
     private boolean hasDrift(ImageGenerator.FrameRender render, Set<String> expectedAssetIds) {

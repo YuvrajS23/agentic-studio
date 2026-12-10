@@ -15,6 +15,14 @@ public record Storyboard(
         frames = frames == null ? List.of() : List.copyOf(frames);
     }
 
+    /** Returns a copy in which every frame rendered with a different version of {@code assetId} is STALE. */
+    public Storyboard invalidateFramesUsing(String assetId, int currentVersion) {
+        List<StoryboardFrame> updated = frames.stream()
+                .map(frame -> frame.isAffectedBy(assetId, currentVersion) ? frame.markStale() : frame)
+                .toList();
+        return new Storyboard(episodeId, updated);
+    }
+
     public enum FrameStatus {
         GENERATED, STALE
     }

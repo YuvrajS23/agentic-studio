@@ -7,6 +7,8 @@ import com.studio.domain.Storyboard;
 import com.studio.pipeline.ConsistencyEngine;
 import com.studio.pipeline.ProductionPipeline;
 import com.studio.store.InMemoryStore;
+import com.studio.store.JdbcProjectStore;
+import com.studio.store.ProjectStore;
 
 public final class Main {
 
@@ -21,11 +23,12 @@ public final class Main {
         var imageGen = new MockAiClients.MockImageGenerator(true); // Simulate drift once on first shot
         var videoGen = new MockAiClients.MockVideoGenerator();
         var consistency = new ConsistencyEngine();
-        var store = new InMemoryStore();
+        ProjectStore store = createStore();
 
         var pipeline = new ProductionPipeline(llm, imageGen, videoGen, consistency, store);
 
         System.out.println("=== AGENTIC STUDIO PIPELINE ===");
+        System.out.println("Store  : " + store.getClass().getSimpleName());
         System.out.println("Premise: " + PREMISE);
 
         ProductionPipeline.ProductionResult result = pipeline.produce(PROJECT_ID, PREMISE);
@@ -51,6 +54,14 @@ public final class Main {
         System.out.println("Regenerated   : " + revision.regeneratedShotIds() + " (marked STALE -> regenerated)");
         System.out.println("Preserved     : " + revision.preservedShotIds() + " (unaffected -> untouched)");
         printVideos("Updated Render", revision.updatedVideos());
+    }
+
+    /** Zero setup by default; persists to PostgreSQL when DATABASE_URL is set. */
+    private static ProjectStore createStore() {
+        String databaseUrl = System.getenv("DATABASE_URL");
+        return databaseUrl == null || databaseUrl.isBlank()
+                ? new InMemoryStore()
+                : JdbcProjectStore.fromDatabaseUrl(databaseUrl);
     }
 
     private static void printScreenplay(Screenplay screenplay) {
