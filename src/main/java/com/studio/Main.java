@@ -10,43 +10,91 @@ import com.studio.store.InMemoryStore;
 import com.studio.store.JdbcProjectStore;
 import com.studio.store.ProjectStore;
 
+import java.util.List;
+
 public final class Main {
 
-    private static final String PROJECT_ID = "PROJ-SHIVAJI-PARK";
-    private static final String PREMISE =
+    /** A scripted run: what to produce, then which asset to revise (null = the first character). */
+    private record Demo(String projectId, String premise, String assetToRevise, String newVisualProfile, Integer newHeightCm) {}
+
+    private static final Demo SHIVAJI_PARK = new Demo(
+            "PROJ-SHIVAJI-PARK",
             "A boy Yuvraj is sitting on a bench in Shivaji Park in Mumbai. "
                     + "He is looking around and finds Sachin Tendulkar practising. "
-                    + "He goes to him and asks for cricket tips.";
+                    + "He goes to him and asks for cricket tips.",
+            "Yuvi", // Resolve via alias to prove deduplication works end-to-end
+            "14-year-old Indian boy, athletic build, blue Mumbai cricket jersey, white track pants, sneakers",
+            152);
 
+    private static final Demo DETECTIVE_KABIR = new Demo(
+            "PROJ-DETECTIVE-KABIR",
+            "Detective Kabir hunts a stolen brass compass across Old Delhi",
+            "The Compass", // Appears in both episodes: revision must regenerate frames in EP-1 and EP-2
+            "Palm-sized antique brass compass, polished to a mirror shine, new crystal, engraved lid",
+            8);
+
+    /**
+     * No args: the Shivaji Park demo. {@code --demo=all}: Shivaji Park then Detective Kabir in the same
+     * store. Anything else is treated as a custom one-line premise.
+     */
     public static void main(String[] args) {
-        var llm = new MockAiClients.MockLlmClient();
-        var imageGen = new MockAiClients.MockImageGenerator(true); // Simulate drift once on first shot
-        var videoGen = new MockAiClients.MockVideoGenerator();
-        var consistency = new ConsistencyEngine();
-        ProjectStore store = createStore();
+        String arg = String.join(" ", args).trim();
+        List<Demo> demos;
+        if (arg.isEmpty()) {
+            demos = List.of(SHIVAJI_PARK);
+        } else if (arg.equals("--demo=all")) {
+            demos = List.of(SHIVAJI_PARK, DETECTIVE_KABIR);
+        } else if (arg.startsWith("--")) {
+            System.err.println("Usage: [--demo=all | \"<one-line premise>\"]");
+            System.exit(2);
+            return;
+        } else {
+            demos = List.of(new Demo("PROJ-CUSTOM", arg, null, null, null));
+        }
 
-        var pipeline = new ProductionPipeline(llm, imageGen, videoGen, consistency, store);
+        ProjectStore store = createStore();
+        var pipeline = new ProductionPipeline(
+                new MockAiClients.MockLlmClient(),
+                new MockAiClients.MockImageGenerator(true), // Simulate drift once on the first shot
+                new MockAiClients.MockVideoGenerator(),
+                new ConsistencyEngine(),
+                store
+        );
 
         System.out.println("=== AGENTIC STUDIO PIPELINE ===");
         System.out.println("Store  : " + store.getClass().getSimpleName());
-        System.out.println("Premise: " + PREMISE);
+        for (Demo demo : demos) {
+            runDemo(pipeline, demo);
+        }
+        if (demos.size() > 1) {
+            printIsolationCheck(store, demos);
+        }
+    }
 
-        ProductionPipeline.ProductionResult result = pipeline.produce(PROJECT_ID, PREMISE);
+    private static void runDemo(ProductionPipeline pipeline, Demo demo) {
+        System.out.println("\n################ PROJECT " + demo.projectId() + " ################");
+        System.out.println("Premise: " + demo.premise());
+
+        ProductionPipeline.ProductionResult result = pipeline.produce(demo.projectId(), demo.premise());
 
         printScreenplay(result.screenplay());
         printStoryBible(result);
         printStoryboards(result);
         printVideos("Initial Render", result.videos());
 
-        // Demonstrate surgical regeneration: change Yuvraj's outfit, preserve Shot 2 (Sachin only)
+        // Surgical regeneration: revise one asset, regenerate only the shots that used it
         System.out.println("\n=== ASSET REVISION & SURGICAL REGENERATION ===");
-        String updatedOutfit = "14-year-old Indian boy, athletic build, blue Mumbai cricket jersey, white track pants, sneakers";
-        ProductionPipeline.RevisionSummary revision = pipeline.reviseAssetAndRegenerate(
-                PROJECT_ID,
-                "Yuvi", // Resolve via alias to prove deduplication works end-to-end
-                updatedOutfit,
-                152
-        );
+        Asset target = demo.assetToRevise() != null
+                ? result.storyBible().findByNameOrAlias(demo.assetToRevise()).orElseThrow()
+                : result.storyBible().allAssets().stream()
+                        .filter(a -> a.type() == Asset.AssetType.CHARACTER).findFirst().orElseThrow();
+        String newProfile = demo.newVisualProfile() != null
+                ? demo.newVisualProfile()
+                : target.visualProfile() + ", now wearing a bright red raincoat";
+        Integer newHeight = demo.newHeightCm() != null ? demo.newHeightCm() : target.heightCm();
+
+        ProductionPipeline.RevisionSummary revision =
+                pipeline.reviseAssetAndRegenerate(demo.projectId(), target.id(), newProfile, newHeight);
 
         Asset revised = revision.revisedAsset();
         System.out.printf("Revised Asset : %s (%s) -> v%d | seed=%d | ref=%s%n",
@@ -54,6 +102,21 @@ public final class Main {
         System.out.println("Regenerated   : " + revision.regeneratedShotIds() + " (marked STALE -> regenerated)");
         System.out.println("Preserved     : " + revision.preservedShotIds() + " (unaffected -> untouched)");
         printVideos("Updated Render", revision.updatedVideos());
+    }
+
+    /** Same ids (CHAR-001, SH-1, EP-1) in every project; show they never mixed. */
+    private static void printIsolationCheck(ProjectStore store, List<Demo> demos) {
+        System.out.println("\n=== MULTI-PROJECT ISOLATION (same store) ===");
+        for (Demo demo : demos) {
+            Asset char1 = store.getStoryBible(demo.projectId()).orElseThrow().findById("CHAR-001").orElseThrow();
+            long stale = store.getAllStoryboards(demo.projectId()).stream()
+                    .flatMap(board -> board.frames().stream())
+                    .filter(frame -> frame.status() == Storyboard.FrameStatus.STALE)
+                    .count();
+            System.out.printf("  %-22s CHAR-001 = %s v%d | episodes=%d | STALE frames=%d%n",
+                    demo.projectId(), char1.canonicalName(), char1.version(),
+                    store.getAllStoryboards(demo.projectId()).size(), stale);
+        }
     }
 
     /** Zero setup by default; persists to PostgreSQL when DATABASE_URL is set. */
@@ -108,7 +171,7 @@ public final class Main {
         }
     }
 
-    private static void printVideos(String label, java.util.List<Storyboard.EpisodeVideo> videos) {
+    private static void printVideos(String label, List<Storyboard.EpisodeVideo> videos) {
         System.out.println("\n--- [4] EPISODE VIDEO (" + label + ") ---");
         for (Storyboard.EpisodeVideo video : videos) {
             System.out.printf("  %s -> %s (%ds, shots=%s)%n",

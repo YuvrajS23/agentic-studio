@@ -134,4 +134,77 @@ class ConsistencyTest {
         assertNotEquals(sh3Before, after.frames().get(2).imageUrl());
         assertEquals(2, after.frames().get(0).assetVersionSnapshot().get(summary.revisedAsset().id()));
     }
+
+    @Test
+    void assetSharedAcrossEpisodesStaysConsistentAndInvalidatesFramesInBothEpisodes() {
+        var store = new InMemoryStore();
+        var pipeline = new ProductionPipeline(
+                new MockAiClients.MockLlmClient(),
+                new MockAiClients.MockImageGenerator(false),
+                new MockAiClients.MockVideoGenerator(),
+                new ConsistencyEngine(),
+                store
+        );
+
+        ProductionPipeline.ProductionResult result = pipeline.produce(
+                "P-KABIR", "Detective Kabir hunts a stolen brass compass across Old Delhi");
+
+        // "Inspector Rathore"/"Kabir" and "Chhotu"/"Young Thief" collapse into single assets.
+        assertEquals(3, result.storyBible().allAssets().stream()
+                .filter(a -> a.type() == Asset.AssetType.CHARACTER).count());
+        Asset compass = result.storyBible().findByNameOrAlias("Stolen Compass").orElseThrow();
+
+        // Every frame showing the compass, in either episode, uses the same locked id, version and seed.
+        List<Storyboard.StoryboardFrame> compassFrames = result.storyboards().stream()
+                .flatMap(board -> board.frames().stream())
+                .filter(frame -> frame.assetVersionSnapshot().containsKey(compass.id()))
+                .toList();
+        assertEquals(List.of("SH-2", "SH-3", "SH-5", "SH-7"),
+                compassFrames.stream().map(Storyboard.StoryboardFrame::shotId).toList());
+        compassFrames.forEach(frame -> {
+            assertEquals(1, frame.assetVersionSnapshot().get(compass.id()));
+            assertTrue(frame.groundedPrompt().contains("seed=" + compass.seed()));
+        });
+
+        ProductionPipeline.RevisionSummary summary = pipeline.reviseAssetAndRegenerate(
+                "P-KABIR", "The Compass", "Polished brass compass with a new crystal", 8);
+
+        assertEquals(List.of("SH-2", "SH-3", "SH-5", "SH-7"), summary.regeneratedShotIds());
+        assertEquals(List.of("SH-1", "SH-4", "SH-6"), summary.preservedShotIds());
+        assertEquals(List.of("EP-1", "EP-2"),
+                summary.updatedVideos().stream().map(Storyboard.EpisodeVideo::episodeId).toList());
+        for (String episodeId : List.of("EP-1", "EP-2")) {
+            store.getStoryboard("P-KABIR", episodeId).orElseThrow().frames().stream()
+                    .filter(frame -> frame.assetVersionSnapshot().containsKey(compass.id()))
+                    .forEach(frame -> assertEquals(2, frame.assetVersionSnapshot().get(compass.id())));
+        }
+    }
+
+    @Test
+    void arbitraryOneLinerPremiseRunsEndToEnd() {
+        for (String premise : List.of(
+                "A retired astronaut named Leela builds a backyard rocket in Goa",
+                "a lonely lighthouse keeper befriends a seagull")) { // no names at all: defaults kick in
+            var pipeline = new ProductionPipeline(
+                    new MockAiClients.MockLlmClient(),
+                    new MockAiClients.MockImageGenerator(true),
+                    new MockAiClients.MockVideoGenerator(),
+                    new ConsistencyEngine(),
+                    new InMemoryStore()
+            );
+
+            ProductionPipeline.ProductionResult result = pipeline.produce("P-CUSTOM", premise);
+
+            assertEquals(premise, result.screenplay().premise());
+            assertEquals(2, result.screenplay().episodes().size());
+            assertEquals(2, result.videos().size());
+            assertTrue(result.storyboards().stream().allMatch(board -> !board.frames().isEmpty()));
+            assertTrue(result.storyBible().allAssets().stream().allMatch(Asset::locked));
+
+            ProductionPipeline.RevisionSummary summary = pipeline.reviseAssetAndRegenerate(
+                    "P-CUSTOM", "The Hero", "Same face, now in a red raincoat", 170);
+            assertEquals(2, summary.revisedAsset().version());
+            assertEquals(List.of("SH-1", "SH-2", "SH-3", "SH-4"), summary.regeneratedShotIds());
+        }
+    }
 }

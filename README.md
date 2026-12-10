@@ -39,6 +39,9 @@ mvn compile exec:java   # zero setup: runs the whole pipeline on the in-memory s
 mvn test                # domain tests + JDBC store tests on H2 (PostgreSQL mode)
 ```
 
+`-Dexec.args="--demo=all"` also runs a two-episode Detective Kabir mystery in the same store to show multi-project isolation.
+Any other argument is used as a custom premise, e.g. `mvn compile exec:java -Dexec.args="A retired astronaut named Leela builds a rocket in Goa"`.
+
 ## Persistence: `ProjectStore`
 
 `ProductionPipeline` depends only on the `ProjectStore` interface, so the same pipeline runs on either implementation:

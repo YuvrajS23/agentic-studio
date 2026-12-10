@@ -148,6 +148,34 @@ class JdbcProjectStoreTest {
         assertFalse(frameStatuses(projectId).containsValue("STALE"));
     }
 
+    @Test
+    void projectsWithOverlappingIdsStayIsolated() throws SQLException {
+        String shivaji = "P-SQL-ISO-SHIVAJI";
+        String kabir = "P-SQL-ISO-KABIR";
+        // Both projects get CHAR-001, EP-1, SC-1 and SH-1 ... from the same store and pipeline.
+        ProductionPipeline sqlPipeline = pipeline(store);
+        sqlPipeline.produce(shivaji, PREMISE);
+        sqlPipeline.produce(kabir, "Detective Kabir hunts a stolen brass compass across Old Delhi");
+
+        assertEquals(1, store.getScreenplay(shivaji).orElseThrow().episodes().size());
+        assertEquals(2, store.getScreenplay(kabir).orElseThrow().episodes().size());
+        Asset yuvraj = currentAsset(shivaji, "CHAR-001");
+        Asset detective = currentAsset(kabir, "CHAR-001");
+        assertEquals("Yuvraj", yuvraj.canonicalName());
+        assertEquals("Kabir Rathore", detective.canonicalName());
+
+        // Revising Kabir's CHAR-001 touches only Kabir's frames, never Shivaji Park's CHAR-001 or SH-1.
+        int newlyStale = store.reviseAsset(kabir,
+                detective.revise("Detective in a navy raincoat", 178, "https://cdn.studio.mock/refs/kabir_v2.png", 9L));
+        assertEquals(6, newlyStale); // every Kabir shot except SH-3 (the pickpocket alone)
+        assertEquals("STALE", frameStatuses(kabir).get("SH-1"));
+        assertEquals("GENERATED", frameStatuses(kabir).get("SH-3"));
+        assertFalse(frameStatuses(shivaji).containsValue("STALE"));
+        assertEquals(yuvraj, currentAsset(shivaji, "CHAR-001"));
+        assertEquals("2", queryString("SELECT version FROM assets WHERE project_id = ? AND id = ?", kabir, "CHAR-001"));
+        assertEquals("1", queryString("SELECT version FROM assets WHERE project_id = ? AND id = ?", shivaji, "CHAR-001"));
+    }
+
     private static ProductionPipeline pipeline(ProjectStore store) {
         return new ProductionPipeline(
                 new MockAiClients.MockLlmClient(),
@@ -158,8 +186,9 @@ class JdbcProjectStoreTest {
         );
     }
 
-    private Asset currentAsset(String projectId, String name) {
-        return store.getStoryBible(projectId).orElseThrow().findByNameOrAlias(name).orElseThrow();
+    private Asset currentAsset(String projectId, String nameOrId) {
+        StoryBible bible = store.getStoryBible(projectId).orElseThrow();
+        return bible.findById(nameOrId).or(() -> bible.findByNameOrAlias(nameOrId)).orElseThrow();
     }
 
     private static Map<String, Asset> assetsById(StoryBible bible) {

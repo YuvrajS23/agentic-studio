@@ -17,8 +17,6 @@ import java.util.stream.Collectors;
 
 public final class ConsistencyEngine {
 
-    private final Map<Asset.AssetType, Integer> idCounters = new LinkedHashMap<>();
-
     public void ingestAndDeduplicate(StoryBible bible, List<LlmClient.AssetCandidate> candidates) {
         for (LlmClient.AssetCandidate candidate : candidates) {
             Optional<Asset> existing = findExistingMatch(bible, candidate);
@@ -34,7 +32,7 @@ public final class ConsistencyEngine {
                 }
                 bible.update(merged);
             } else {
-                String id = nextAssetId(candidate.type());
+                String id = nextAssetId(bible, candidate.type());
                 Asset draft = Asset.draft(
                         id,
                         candidate.type(),
@@ -175,8 +173,9 @@ public final class ConsistencyEngine {
         return Optional.empty();
     }
 
-    private String nextAssetId(Asset.AssetType type) {
-        int next = idCounters.merge(type, 1, Integer::sum);
+    // Ids are numbered per project (per bible), so every project starts at CHAR-001 regardless of run order.
+    private String nextAssetId(StoryBible bible, Asset.AssetType type) {
+        long next = bible.allAssets().stream().filter(a -> a.type() == type).count() + 1;
         String prefix = switch (type) {
             case CHARACTER -> "CHAR";
             case LOCATION -> "LOC";
